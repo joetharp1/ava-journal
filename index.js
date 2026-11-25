@@ -1,5 +1,6 @@
 import { NAME, DEFAULTS, migrateConfig, characterSettings, updateCharacterConfig, planCharacters, clone, localParts, recordKey, newDatabase, observe, readBack, newestFirst, markdown, uploadEntry, backoff } from './core.mjs';
 import { openStore, connectionId, holdSendState, captureContext, requestJournal, generateEntry, fileApi, checkStorage, registerSaved, telegramPing, saveSettingsVerified, recoverIndex } from './runtime.mjs';
+import { JOURNAL_TOOL, JOURNAL_TOOL_DESCRIPTION, JOURNAL_PARAMETERS, journalTurn, turnDigest, parseToolEntry, journalReceipt, journalToolInstructions } from './chat-tool.mjs';
 
 export async function boot() {
     const [host, ext, api, chats, users, utils, lib, tokenizers] = await Promise.all([
@@ -13,6 +14,7 @@ export async function boot() {
     let config = migrateConfig(ext.extension_settings[NAME]);
     let revision = 0, running = false, capturing = false, attempt = null, status = 'Journal is off.', debounceTimer;
     let generation = { type: '', automatic: false };
+    let chatTurn = null;
     let normalContext = null;
     let storageState = 'unchecked', storageError = '', storageTask = null;
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(namespace) : null;
@@ -54,9 +56,12 @@ export async function boot() {
     };
 
     const panel = document.createElement('div'); panel.id = 'ava-journal-settings'; panel.className = 'extension_container';
-    panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>Journal · 0.2.0</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+    panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>Journal · 0.3.0</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
       <div class="inline-drawer-content"><div class="aj-body">
-      <label><input type="checkbox" id="aj-enabled"> Enable journal for this character</label>
+      <label><input type="checkbox" id="aj-chat-enabled"> Allow journal entries during chat</label>
+      <small>The companion can save an entry naturally or when you ask. Requires a chat model with tool calling enabled. Each companion keeps a separate journal.</small>
+      <p id="aj-tool-status"></p>
+      <label><input type="checkbox" id="aj-enabled"> Scheduled journal writing for this character</label>
       <div class="aj-buttons"><button type="button" class="menu_button" id="aj-storage">Check storage</button></div>
       <small id="aj-storage-status">Storage will be checked before writing. Uses a temporary test file, then removes it.</small>
       <p id="aj-character"></p><small id="aj-profiles"></small>
@@ -86,8 +91,13 @@ export async function boot() {
         panel.querySelector('#aj-status').textContent = status;
         panel.querySelector('#aj-profiles').textContent = 'Enabled journals: ' + (Object.keys(config.profiles).filter(a => config.profiles[a].enabled).map(a => characterSettings(config, a).name).join(', ') || 'none');
         panel.querySelector('#aj-character').textContent = settings.avatar ? `Character: ${settings.name}` : 'Open a character’s chat to set up their journal.';
+        const c = ext.getContext();
+        panel.querySelector('#aj-tool-status').textContent = !settings.chatEnabled ? 'In-chat journal tool is off.'
+            : typeof c.registerFunctionTool !== 'function' ? 'Update SillyTavern to use journal tools.'
+            : c.mainApi !== 'openai' || !c.chatCompletionSettings?.function_calling ? 'Enable Tool Calling in your Chat Completion settings to write during chat.'
+            : 'In-chat journal tool enabled. Ask your companion to write an entry, or let her choose a meaningful moment.';
         panel.querySelector('#aj-write').disabled = running || !settings.avatar || !config.profiles[settings.avatar];
-        for (const id of ['aj-hold', 'aj-telegram', 'aj-zone', 'aj-instruction', 'aj-save-instruction']) panel.querySelector(`#${id}`).disabled = running || !settings.avatar;
+        for (const id of ['aj-chat-enabled', 'aj-hold', 'aj-telegram', 'aj-zone', 'aj-instruction', 'aj-save-instruction']) panel.querySelector(`#${id}`).disabled = running || !settings.avatar;
         panel.querySelector('#aj-storage').disabled = running || storageState === 'checking';
         panel.querySelector('#aj-enabled').disabled = running || !settings.avatar || storageState === 'checking';
         panel.querySelector('#aj-storage-status').textContent = storageState === 'passed' ? 'Storage verified: upload, file lookup, read-back and cleanup passed.'
@@ -120,6 +130,7 @@ export async function boot() {
     function syncControls() {
         const settings = selectedSettings();
         panel.querySelector('#aj-enabled').checked = settings.enabled;
+        panel.querySelector('#aj-chat-enabled').checked = settings.chatEnabled;
         panel.querySelector('#aj-hold').checked = settings.sceneHold;
         panel.querySelector('#aj-telegram').checked = settings.telegram;
         panel.querySelector('#aj-zone').value = settings.timezone;
@@ -164,6 +175,17 @@ export async function boot() {
             config = migrateConfig(ext.extension_settings[NAME]);
             syncControls(); status = error.message; render();
         }
+    };
+    panel.querySelector('#aj-chat-enabled').onchange = async e => {
+        try {
+            const settings = selectedSettings();
+            if (!settings.avatar) throw new Error('Open the character’s one-to-one chat first.');
+            if (e.target.checked && !navigator.locks?.request) throw new Error('This browser does not support journal locking.');
+            if (e.target.checked) await ensureStorage(storageState === 'failed');
+            settings.chatEnabled = e.target.checked; invalidate(); await saveConfig(settings);
+            status = settings.chatEnabled ? `In-chat journal writing enabled for ${settings.name}.` : 'In-chat journal writing is off.';
+        } catch (error) { status = error.message; }
+        syncControls(); render();
     };
     for (const [id, key] of [['aj-hold', 'sceneHold'], ['aj-telegram', 'telegram']]) panel.querySelector(`#${id}`).onchange = async e => {
         try { const settings = selectedSettings(); settings[key] = e.target.checked; invalidate(); await saveConfig(settings); void tick(); }
@@ -226,13 +248,14 @@ export async function boot() {
         } finally { capturing = false; }
     }
 
-    async function completeSave(pending) {
+    async function completeSave(pending, guard = () => { if (attempt?.discard) throw new Error('Conversation resumed. Journal discarded.'); }) {
         const settings = characterSettings(config, pending.entry.avatar);
         const saved = await uploadEntry({
             entry: pending.entry, text: pending.text, ...files,
             remember: async entry => { pending.entry = entry; db.pending = pending; await save(); },
-            guard: () => { if (attempt?.discard) throw new Error('Conversation resumed. Journal discarded.'); },
+            guard,
         });
+        if (await files.read(saved.url) !== pending.text) throw new Error('Journal read-back did not match. Save remains pending; nothing overwritten.');
         // Keep pending state until both the file and Data Bank registration are durable.
         db.pending = { ...pending, entry: saved };
         await save();
@@ -240,14 +263,67 @@ export async function boot() {
         if (!db.entries.some(e => e.url === saved.url)) db.entries.push(saved);
         db.pending = null; await save();
         status = `Saved ${saved.name}${saved.fallback ? ' · title taken from the first five body words' : ''}.`;
-        if (settings.telegram) {
+        // In-chat entries return a receipt here; they never send a separate Telegram message.
+        if (settings.telegram && !pending.entry.toolTurn) {
             try {
                 const existing = ext.extension_settings['ava-initiation'] || {};
                 await telegramPing({ token: existing.telegramToken, chatId: existing.telegramChatId, name: settings.name });
             } catch { status = `Saved ${saved.name} · Telegram ping failed.`; }
         }
         render();
+        return saved;
     }
+
+    function chatToolAvailable() {
+        const a = active();
+        return !!(a && !running && !capturing && !generation.automatic &&
+            ['normal', 'swipe', 'regenerate', undefined, ''].includes(generation.type) &&
+            selectedSettings().chatEnabled && a.c.mainApi === 'openai' && a.c.chatCompletionSettings?.function_calling && navigator.locks?.request);
+    }
+    async function writeFromChat(args) {
+        if (!chatToolAvailable() || !chatTurn) throw new Error('Journal writing is unavailable for this reply. No entry saved.');
+        const a = active(), turn = chatTurn, settings = selectedSettings();
+        const guard = () => {
+            if (chatTurn !== turn || journalTurn(ext.getContext()) !== turn || !selectedSettings().chatEnabled || generation.automatic) {
+                throw new Error('The chat or user turn changed. This journal request cannot write in another conversation.');
+            }
+        };
+        guard();
+        const parsed = parseToolEntry(args);
+        running = true; status = `Saving ${settings.name}’s journal entry…`; render();
+        try {
+            const toolTurn = await turnDigest(turn); guard();
+            return await navigator.locks.request(namespace, { ifAvailable: true }, async lock => {
+                if (!lock) throw new Error('Journal is busy in another tab. No new entry saved.');
+                db = await store.read() || newDatabase();
+                await ensureStorage(); guard();
+                if (await recoverIndex({ db, settings: ext.extension_settings, avatar: a.avatar, read: files.read, yaml: lib.yaml })) await save();
+                guard();
+                const previous = db.entries.find(e => e.avatar === a.avatar && e.chatId === a.chatId && e.toolTurn === toolTurn);
+                if (previous) return journalReceipt(previous, true);
+                if (db.pending) {
+                    if (db.pending.entry.avatar !== a.avatar || db.pending.entry.chatId !== a.chatId || db.pending.entry.toolTurn !== toolTurn) {
+                        throw new Error('A different journal save is pending. Let it finish before requesting another entry.');
+                    }
+                    return journalReceipt(await completeSave(db.pending, guard));
+                }
+                guard();
+                const now = Date.now();
+                const entry = { ...parsed, avatar: a.avatar, chatId: a.chatId, date: localParts(now, settings.timezone).date, created: now, toolTurn };
+                db.pending = { entry, text: markdown(entry, now, settings.timezone) };
+                await save();
+                return journalReceipt(await completeSave(db.pending, guard));
+            });
+        } catch (error) {
+            status = error.message || 'Journal save failed. No success receipt returned.';
+            throw error;
+        } finally { running = false; render(); }
+    }
+    if (typeof ext.getContext().registerFunctionTool === 'function') ext.getContext().registerFunctionTool({
+        name: JOURNAL_TOOL, displayName: 'Write a journal entry', description: JOURNAL_TOOL_DESCRIPTION,
+        parameters: JOURNAL_PARAMETERS, shouldRegister: chatToolAvailable, action: writeFromChat,
+        formatMessage: () => 'Saving a journal entry…',
+    });
 
     async function tick(manual = false) {
         if (running) return;
@@ -331,14 +407,17 @@ export async function boot() {
     const schedule = () => { clearTimeout(debounceTimer); debounceTimer = setTimeout(() => void tick(), 2000); };
     document.getElementById('send_textarea')?.addEventListener('input', () => { invalidate(); schedule(); });
     for (const name of ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'CHAT_CHANGED', 'CHAT_LOADED']) {
-        if (host.event_types[name]) host.eventSource.on(host.event_types[name], () => { invalidate(); if (name === 'CHAT_CHANGED' || name === 'CHAT_LOADED') { normalContext = null; syncControls(); render(); } schedule(); });
+        if (host.event_types[name]) host.eventSource.on(host.event_types[name], () => { invalidate(); if (name === 'CHAT_CHANGED' || name === 'CHAT_LOADED') { chatTurn = null; normalContext = null; syncControls(); render(); } schedule(); });
     }
     host.eventSource.on(host.event_types.GENERATION_STARTED, (type, options, dryRun) => {
         if (dryRun) return;
         invalidate(); generation = { type, automatic: !!options?.automatic_trigger };
+        // ST fires GENERATION_STARTED before appending the user's new message.
+        // Bind only after the actual request prompt is ready.
+        chatTurn = null;
     });
-    host.eventSource.on(host.event_types.GENERATION_ENDED, schedule);
-    host.eventSource.on(host.event_types.GENERATION_STOPPED, () => { invalidate(); schedule(); });
+    host.eventSource.on(host.event_types.GENERATION_ENDED, () => { chatTurn = null; schedule(); });
+    host.eventSource.on(host.event_types.GENERATION_STOPPED, () => { chatTurn = null; invalidate(); schedule(); });
     host.eventSource.makeLast(host.event_types.CHAT_COMPLETION_SETTINGS_READY, async data => {
         const settings = selectedSettings();
         if (running || generation.automatic || !['normal', undefined].includes(generation.type) || !settings.enabled) return;
@@ -369,6 +448,10 @@ export async function boot() {
         if (event.dryRun || capturing || generation.automatic || !['normal', 'continue', 'swipe', 'regenerate', undefined].includes(generation.type)) return;
         const settings = selectedSettings();
         const a = active(); if (!settings.avatar || a?.avatar !== settings.avatar) return;
+        if (chatToolAvailable()) {
+            chatTurn = journalTurn(a.c);
+            event.chat.push({ role: 'system', content: journalToolInstructions(settings, a.c.name1) });
+        }
         const text = readBack(db.entries, settings.avatar, settings.readBackTemplate, settings.name);
         if (text) event.chat.push({ role: 'system', content: text });
     });

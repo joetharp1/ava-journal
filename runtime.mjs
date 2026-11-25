@@ -228,7 +228,8 @@ export async function recoverIndex({ db, settings, avatar, read, yaml }) {
         const sentences = body.match(/[^.!?]+(?:[.!?]+["'”’]?|$)/g)?.map(x => x.trim()).filter(Boolean) || [];
         const beat = sentences.slice(-2).join(' ');
         if (!beat || beat.length > 900) continue;
-        db.entries.push({ name: attachment.url.split('/').at(-1), url: attachment.url, avatar, chatId: meta.chat_id, date: meta.date, title: meta.title, body, beat, created: Date.parse(meta.written_at) });
+        db.entries.push({ name: attachment.url.split('/').at(-1), url: attachment.url, avatar, chatId: meta.chat_id, date: meta.date, title: meta.title, body, beat, created: Date.parse(meta.written_at),
+            ...(/^[a-f0-9]{64}$/.test(meta.journal_tool_turn || '') ? { toolTurn: meta.journal_tool_turn } : {}) });
         changed = true;
     }
     return changed;

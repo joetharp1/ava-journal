@@ -1,6 +1,18 @@
-# Character Journals 0.2.0
+# Character Journals 0.3.0
 
 Built for SillyTavern 1.19.0 Chat Completion mode. Separate client extension; no server plugin, dependencies or build step. Installable from GitHub. Automatic writing defaults off. The live storage check runs inside ST through its existing authenticated session before writing is allowed. Joe confirmed he has done `her_world`; no live card inspection or changes were performed.
+
+## In-chat journal tool (0.3.0)
+
+**Extensions → Journal → Allow journal entries during chat** enables `WriteJournalEntry` for the currently selected companion. The toggle is separate from **Scheduled journal writing**: in-chat entries do not require idle time, the daily schedule, or the Write now button. Existing per-character writing instructions are passed unchanged, with only the existing character/user substitutions. Other cards and World Info are untouched.
+
+The companion can call the tool when asked, or choose a meaningful moment during a normal one-to-one conversation. It supplies a title and 150–250 word body in its own voice. This uses the ongoing chat response and its existing context; no extra quiet journal generation is requested. Native SillyTavern tool-call parameters remain in ST’s tool-call history; the final conversational reply receives a short save receipt, not the complete entry. This is separate journal storage, not a promise to hide tool arguments from the chat owner.
+
+The saved file is read back byte-for-byte before success, registered in the owner’s Character Data Bank, and included in the existing journal panel, download and small memory read-back. It uses the existing collision-safe filenames and preserves old entries. A SHA-256 user-turn receipt in the file metadata prevents duplicated saves when the same reply is retried/regenerated, including recovery from files after browser-cache deletion. A later user turn can add another entry on the same day. Pending file/registration saves resume without generating another entry.
+
+Chat tools require a model supporting native tool calling, Chat Completion mode, Tool Calling enabled, and the open ST browser. Quiet/automatic tasks, groups and cancelled replies are excluded. The request is bound after the prompt is ready, because ST fires GENERATION_STARTED before appending the new user message. Switching chats or editing the user turn cannot redirect a save. The tool never takes the chat Send lock, calls an image/video model, or changes initiation/cycle state. In-chat entries send no Telegram notification; scheduled journal notification preferences are unchanged.
+
+Validation: 61 Node tests pass against ST 1.19.0 source; real Chromium integration passes with simulated file/model endpoints, including during-reply saves, duplicate handling, character isolation, failed registration recovery, exact file read-back, tool-metadata recovery, and 320/393/709/1440 px layouts. The original fixed-content fixtures remain byte-identical. No paid model generation is part of deployment. A real companion choosing to call the tool remains the user’s conversational acceptance test.
 
 ## Multi-character update (0.2.0)
 

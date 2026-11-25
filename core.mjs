@@ -3,7 +3,7 @@ import { JOURNAL_INSTRUCTION, READ_BACK, CHARACTER_JOURNAL_INSTRUCTION, CHARACTE
 export const NAME = 'ava-journal';
 export const FILE_PREFIX = '/user/files/';
 export const MINUTE = 60_000;
-export const DEFAULTS = Object.freeze({ enabled: false, avatar: '', timezone: 'Europe/London', sceneHold: false, telegram: false });
+export const DEFAULTS = Object.freeze({ enabled: false, chatEnabled: false, avatar: '', timezone: 'Europe/London', sceneHold: false, telegram: false });
 export const clone = value => structuredClone(value);
 export function migrateConfig(value = {}) {
     if (value?.version === 2 && value.profiles) return clone(value);
@@ -139,7 +139,8 @@ export function journalMessages(snapshot, date, previous, instruction = JOURNAL_
 }
 export function markdown(entry, now, timezone) {
     const time = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset' }).format(new Date(now));
-    return `---\ndate: ${entry.date}\ntime: ${JSON.stringify(time)}\ntimezone: ${JSON.stringify(timezone)}\ntitle: ${JSON.stringify(entry.title)}\navatar: ${JSON.stringify(entry.avatar)}\nchat_id: ${JSON.stringify(entry.chatId)}\nwritten_at: ${JSON.stringify(new Date(now).toISOString())}\n---\n\n${entry.body}\n`;
+    const tool = /^[a-f0-9]{64}$/.test(entry.toolTurn || '') ? `journal_tool_turn: ${JSON.stringify(entry.toolTurn)}\n` : '';
+    return `---\ndate: ${entry.date}\ntime: ${JSON.stringify(time)}\ntimezone: ${JSON.stringify(timezone)}\ntitle: ${JSON.stringify(entry.title)}\navatar: ${JSON.stringify(entry.avatar)}\nchat_id: ${JSON.stringify(entry.chatId)}\nwritten_at: ${JSON.stringify(new Date(now).toISOString())}\n${tool}---\n\n${entry.body}\n`;
 }
 export function registerAttachment(settings, entry, size, now) {
     settings.character_attachments ||= {};

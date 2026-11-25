@@ -16,7 +16,7 @@ const mocks = {
  '/scripts/extensions.js': `
  export const extension_settings=globalThis.fixtureSettings=JSON.parse(localStorage.getItem('fixture-settings')||JSON.stringify({'ava-journal':{avatar:'Ava.png',enabled:false,timezone:'Europe/London'}}));
  export const getContext=()=>globalThis.fixture;
- globalThis.fixture={mainApi:'openai',characterId:0,characters:[{avatar:'Ava.png'}],chatId:'chat-a',name1:'Joe',name2:'Ava',chat:[],chatCompletionSettings:{chat_completion_source:'custom',custom_url:'https://fixture.invalid',temp_openai:0.61,stream_openai:true,openai_max_tokens:120,openai_max_context:16000,function_calling:true},getTokenCountAsync:async text=>Math.ceil(text.length/4),getRequestHeaders:()=>({'Content-Type':'application/json'})};
+ globalThis.journalTools={};globalThis.fixture={registerFunctionTool:tool=>globalThis.journalTools[tool.name]=tool,mainApi:'openai',characterId:0,characters:[{avatar:'Ava.png'}],chatId:'chat-a',name1:'Joe',name2:'Ava',chat:[],chatCompletionSettings:{chat_completion_source:'custom',custom_url:'https://fixture.invalid',temp_openai:0.61,stream_openai:true,openai_max_tokens:120,openai_max_context:16000,function_calling:true},getTokenCountAsync:async text=>Math.ceil(text.length/4),getRequestHeaders:()=>({'Content-Type':'application/json'})};
  for(let i=0;i<8;i++)fixture.chat.push({is_user:i%2===0,mes:'Recorded day message '+i,send_date:Date.parse('2026-11-06T12:00:00Z')+i*1000});`,
  '/scripts/openai.js': `export const getChatCompletionModel=()=> 'fixture-model';export const createGenerationParameters=async(settings,model,type,messages)=>({generate_data:{model,type,messages,temperature:settings.temp_openai,stream:settings.stream_openai,max_tokens:settings.openai_max_tokens,custom_include_body:'{}'}});`,
  '/scripts/tokenizers.js': `export const countTokensOpenAIAsync=async message=>4+Math.ceil((message.content||'').length/4);`,
@@ -121,6 +121,37 @@ function frozenClock() {
   await page.waitForFunction(()=>document.querySelector('#aj-entries').children.length===3);
   assert.equal(await page.locator('#aj-enabled').isChecked(),true);
   assert.equal(await page.evaluate(()=>fixture.characters.length),2,'no card is added or edited');
+  // In-chat tool runs inside the real reply, without spawning a quiet model call.
+  await page.locator('#aj-chat-enabled').check();
+  await page.waitForFunction(()=>fixtureSettings['ava-journal'].profiles['Ava.png'].chatEnabled);
+  const toolBefore = requests.length;
+  const savedCount = await page.evaluate(()=>app.snapshot().entries.length);
+  const toolResult = await page.evaluate(async body=>{
+    await host.eventSource.emit('GENERATION_STARTED','normal',{},false);
+    fixture.chat.push({is_user:true,mes:'Please put this moment in your journal.',send_date:fixtureNow});
+    await host.eventSource.emit('MESSAGE_SENT');
+    await host.eventSource.emit('CHAT_COMPLETION_PROMPT_READY',{chat:[]});
+    globalThis.realGeneration=true;
+    const before=fixture.chat.length;
+    const args={title:'A moment worth keeping',body};
+    const first=JSON.parse(await journalTools.WriteJournalEntry.action(args));
+    const second=JSON.parse(await journalTools.WriteJournalEntry.action(args));
+    globalThis.realGeneration=false;
+    await host.eventSource.emit('GENERATION_ENDED');
+    return {first,second,before,after:fixture.chat.length};
+  },body);
+  assert.equal(toolResult.first.saved,true);assert.equal(toolResult.second.duplicate,true);
+  assert.equal(toolResult.before,toolResult.after);
+  assert.equal(requests.length,toolBefore,'chat tool does not generate a separate journal request');
+  assert.equal(await page.evaluate(()=>app.snapshot().entries.length),savedCount+1);
+  const savedTurn=await page.evaluate(()=>app.snapshot().entries.find(e=>e.toolTurn).toolTurn);
+  const savedChat=await page.evaluate(()=>fixture.chat);
+  await page.evaluate(()=>{localStorage.setItem('fixture-settings',JSON.stringify(fixtureSettings));indexedDB.deleteDatabase('ava-journal:v1:test-user')});
+  await page.reload();await page.waitForFunction(()=>!!globalThis.app);await page.evaluate(()=>app.tick());
+  assert.equal(await page.evaluate(turn=>app.snapshot().entries.some(e=>e.toolTurn===turn),savedTurn),true,'tool duplicate receipt survives file-index recovery');
+  const recovered=await page.evaluate(async ({chat,body})=>{fixture.chat=chat;await host.eventSource.emit('GENERATION_STARTED','normal',{},false);await host.eventSource.emit('CHAT_COMPLETION_PROMPT_READY',{chat:[]});return JSON.parse(await journalTools.WriteJournalEntry.action({title:'A moment worth keeping',body}));},{chat:savedChat,body});
+  assert.equal(recovered.duplicate,true,'reloaded tool returns the saved receipt without another file');
+  for(const width of [320,393,709,1440]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);}
   await page.close();
   // New browser profile: record yesterday without writing, then load a different chat.
   files.clear();requests.length=0;
