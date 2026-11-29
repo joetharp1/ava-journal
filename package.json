@@ -1,9 +1,10 @@
 {
   "name": "ava-journal",
-  "version": "0.3.0",
+  "version": "0.4.0-review.1",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --experimental-vm-modules --test tests/*.test.mjs"
-  }
+  },
+  "main": "arc/server.mjs"
 }

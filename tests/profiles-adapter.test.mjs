@@ -41,7 +41,10 @@ async function harness() {
         async Generate(_, __, dry) { assert.equal(dry, true); await events.emit('GENERATE_AFTER_DATA', { prompt: [{ role: 'system', content: ctx.name2 + ' CARD ONLY' }, ...ctx.chat.map(m => ({ role: m.is_user ? 'user' : 'assistant', content: m.mes }))] }, true); },
     };
     const api = { getChatCompletionModel: () => 'fixture-model' };
+    // Calendar is exercised with its real routes in arc-controls; keep journal regression isolation here.
     const modules = {
+        './arc/client.mjs': { installArcBridge: () => ({ forTarget: () => async () => { throw Error('unused'); } }) },
+        './arc/controls.mjs': { installCalendarControls: () => {} },
         '../../../../script.js': host, '../../../extensions.js': { extension_settings, getContext: () => ctx }, '../../../openai.js': api,
         '../../../chats.js': { hasPendingFileAttachment: () => false }, '../../../user.js': { getCurrentUserHandle: () => 'joe' },
         '../../../utils.js': { timestampToMoment: v => ({ valueOf: () => v }) }, '../../../../lib.js': { yaml: {} },

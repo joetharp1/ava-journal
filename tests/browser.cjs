@@ -5,6 +5,7 @@ const files = new Map(), requests = []; let failStorage = false; let blockGenera
 const body = Array.from({ length: 30 }, () => 'I kept the small notebook.').join(' ');
 const result = `TITLE: The small quiet notebook\n\n${body}`;
 const mocks = {
+ '/scripts/tool-calling.js': `export const ToolManager={registerFunctionTool:t=>globalThis.journalTools[t.name]=t,unregisterFunctionTool:n=>delete globalThis.journalTools[n],isToolCallingSupported:()=>true};`,
  '/script.js': `
  export const event_types=Object.fromEntries(['SETTINGS_UPDATED','GENERATE_AFTER_DATA','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','CHAT_COMPLETION_PROMPT_READY','CHAT_COMPLETION_SETTINGS_READY','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED','MESSAGE_SWIPED','CHAT_CHANGED','CHAT_LOADED'].map(x=>[x,x]));
  const hooks=new Map(); export const eventSource={on(n,fn){if(!hooks.has(n))hooks.set(n,[]);hooks.get(n).push(fn)},makeLast(n,fn){this.on(n,fn)},removeListener(n,fn){hooks.set(n,(hooks.get(n)||[]).filter(x=>x!==fn))},async emit(n,...args){for(const fn of [...hooks.get(n)||[]])await fn(...args)}};
@@ -31,21 +32,30 @@ function frozenClock() {
  globalThis.Date=class extends OriginalDate {constructor(...args){super(...(args.length?args:[globalThis.fixtureNow]))}static now(){return globalThis.fixtureNow}};
 }
 (async()=>{
+ const os = require('node:os');
+ const calendarRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'calendar-browser-'));
+ const calendarRoutes = new Map();
+ const {registerRoutes} = await import('../arc/server.mjs');
+ registerRoutes({post:(p,f)=>calendarRoutes.set(p,f)}, {activationAllowed:true,now:()=>Date.parse('2026-11-06T12:00:00Z'),decide:()=>false});
  const server=http.createServer(async(req,res)=>{
   const p=req.url.split('?')[0];
   if(p==='/'){res.setHeader('Content-Type','text/html');res.end(html);return}
   if(mocks[p]){res.setHeader('Content-Type','text/javascript');res.end(mocks[p]);return}
-  if(p.startsWith('/scripts/extensions/third-party/ava-journal/')){const file=path.join(root,p.split('/').at(-1));if(fs.existsSync(file)){res.setHeader('Content-Type',p.endsWith('.css')?'text/css':'text/javascript');res.end(fs.readFileSync(file));return}}
+  if(p.startsWith('/scripts/extensions/third-party/ava-journal/')){const file=path.join(root,p.slice('/scripts/extensions/third-party/ava-journal/'.length));if(fs.existsSync(file)){res.setHeader('Content-Type',p.endsWith('.css')?'text/css':'text/javascript');res.end(fs.readFileSync(file));return}}
   if(p.startsWith('/user/files/')){if(files.has(p)){res.end(files.get(p));return}res.statusCode=404;res.end();return}
   let raw='';for await(const chunk of req)raw+=chunk;
   const data=raw?JSON.parse(raw):{};res.setHeader('Content-Type','application/json');
+  if(p.startsWith('/api/plugins/ava-calendar/')) {
+    const route=calendarRoutes.get(p.slice('/api/plugins/ava-calendar'.length));
+    if(route) {route({body:data,user:{profile:{handle:'test-user'},directories:{root:calendarRoot}}}, {setHeader:(k,v)=>res.setHeader(k,v),status(n){res.statusCode=n;return this},json(v){res.end(JSON.stringify(v))}});return}
+  }
   if(p==='/api/files/verify'){if(failStorage){res.statusCode=503;res.end('{}');return}res.end(JSON.stringify(Object.fromEntries(data.urls.map(url=>[url,files.has(url)]))));return}
   if(p==='/api/files/delete'){assert.match(data.path,/^\/user\/files\/ava-journal-check-[a-f0-9-]{36}\.txt$/);files.delete(data.path);res.end('{}');return}
   if(p==='/api/files/upload'){assert.ok(!files.has('/user/files/'+data.name),'must not overwrite');files.set('/user/files/'+data.name,Buffer.from(data.data,'base64').toString('utf8'));res.end(JSON.stringify({path:'/user/files/'+data.name}));return}
   if(p==='/api/backends/chat-completions/generate'){requests.push(data);if(blockGeneration)await new Promise(resolve=>releaseGeneration=resolve);if(!res.destroyed)res.end(JSON.stringify({choices:[{message:{content:queuedResults.shift() ?? result},finish_reason:'stop'}]}));return}
   res.statusCode=404;res.end('{}');
  });await new Promise(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${server.address().port}`;
- const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE||'/tmp/chromium',args:['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process','--disable-gpu'],headless:true});
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE||chromium.executablePath(),args:['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process','--disable-gpu'],headless:true});
  try{
   const context=await browser.newContext({viewport:{width:393,height:852}});await context.addInitScript(frozenClock);
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(url);await page.waitForFunction(()=>!!globalThis.app);
@@ -169,7 +179,28 @@ function frozenClock() {
   try { await second.waitForFunction(()=>document.querySelector('#aj-entries').children.length===1, {timeout:8000}); } catch(error) { console.error(await second.evaluate(()=>({status:document.querySelector('#aj-status').textContent,settings:fixtureSettings['ava-journal'],records:Object.values(app.snapshot().records).map(r=>({date:r.date,chatId:r.chatId,count:r.count,snapshot:!!r.snapshot})),realGeneration:globalThis.realGeneration}))); throw error; }
   assert.equal(requests.length,1);const sent=JSON.stringify(requests[0].messages);assert.ok(sent.includes('Recorded day message'));assert.ok(sent.includes('MEMORY INTERCEPTOR retained'));assert.ok(sent.includes('Actual final assistant answer'));assert.ok(!sent.includes('Unrelated new chat today'));assert.ok(sent.includes('2026-11-06'));
   assert.equal(await second.evaluate(()=>fixture.chatId),'chat-b');assert.ok(files.has('/user/files/ava-log-2026-11-06.md'));
-  await context.close();
+  await second.close();
+  // Full calendar UI and real server routes; enable only this isolated test server.
+  const calendar=await context.newPage();await calendar.goto(url);await calendar.waitForFunction(()=>!!globalThis.app);
+  await calendar.locator('#ava-calendar-controls > summary').click();
+  for(const name of ['Ava','Eve March','Astra','Mollie']) {
+    await calendar.evaluate(async name=>{fixture.characters=[{avatar:name+'.png'}];fixture.name2=name;fixture.chatId=name+'-chat';await host.eventSource.emit('CHAT_CHANGED')},name);
+    await calendar.locator('#ac-refresh').click();await calendar.locator('#ac-setup').waitFor({state:'visible'});
+    await calendar.locator('#ac-confirm').check();await calendar.locator('#ac-date').fill('2026-10-25');await calendar.locator('#ac-configure').click();
+    await calendar.waitForFunction(()=>document.querySelector('#ac-status').textContent==='Calendar prepared and off.');
+    assert.equal(await calendar.locator('#ac-begin').isDisabled(),true);
+    await calendar.locator('#ac-enable').click();await calendar.waitForFunction(()=>document.querySelector('#ac-enable').textContent==='Switch calendar off');
+  }
+  assert.equal(await calendar.evaluate(()=>Object.keys(fixtureSettings['ava-calendar'].profiles).length),4);
+  await calendar.locator('#ac-trying').locator('..').evaluate(e=>{e.closest('details').open=true});
+  await calendar.locator('#ac-trying').check();await calendar.locator('#ac-begin').click();await calendar.waitForFunction(()=>document.querySelector('#ac-encounter').textContent.includes('Encounter open'));
+  await calendar.evaluate(async()=>{await host.eventSource.emit('GENERATION_STARTED','normal',{},false);const t=journalTools.ava_append_arc_event;if(!await t.shouldRegister())throw Error('tool unavailable');const r=await t.action({unprotected:true,penetrative:true,internalCompletion:true});if(JSON.stringify(r)!==JSON.stringify({recorded:true,duplicate:false}))throw Error('unsafe receipt');await host.eventSource.emit('GENERATION_ENDED')});
+  await calendar.locator('#ac-quiet').click();await calendar.waitForFunction(()=>document.querySelector('#ac-quiet').textContent==='Resume calendar context');
+  await calendar.evaluate(async()=>{await fetch('/api/backends/chat-completions/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:[{role:'user',content:'Quiet check'}]})})});
+  assert.equal(requests.at(-1).messages.length,1);
+  for(const width of [320,393,709,1440]){await calendar.setViewportSize({width,height:900});assert.equal(await calendar.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'calendar layout at '+width);}
+  await calendar.close();await context.close();fs.rmSync(calendarRoot,{recursive:true,force:true});
+  console.log('Calendar browser integration passed: four independent profiles, OFF setup, isolated-server enable, trying confirmation, actual tool acknowledgement, quiet context suppression and 320–1440px layout.');
   console.log('Browser integration passed: in-app storage gate and recovery, snapshots without model calls, manual extras, identical-request word-count retry, independent character profiles, draft guard, discard on resume, Data Bank exclusion, read-back isolation, reload, mobile layout, recorded-chat backfill.');
  }finally{releaseGeneration?.();await browser.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1});

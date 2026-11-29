@@ -1,3 +1,5 @@
+import { installArcBridge } from './arc/client.mjs';
+import { installCalendarControls } from './arc/controls.mjs';
 import { NAME, DEFAULTS, migrateConfig, characterSettings, updateCharacterConfig, planCharacters, clone, localParts, recordKey, newDatabase, observe, readBack, newestFirst, markdown, uploadEntry, backoff } from './core.mjs';
 import { openStore, connectionId, holdSendState, captureContext, requestJournal, generateEntry, fileApi, checkStorage, registerSaved, telegramPing, saveSettingsVerified, recoverIndex } from './runtime.mjs';
 import { JOURNAL_TOOL, JOURNAL_TOOL_DESCRIPTION, JOURNAL_PARAMETERS, journalTurn, turnDigest, parseToolEntry, journalReceipt, journalToolInstructions } from './chat-tool.mjs';
@@ -7,6 +9,7 @@ export async function boot() {
         import('../../../../script.js'), import('../../../extensions.js'), import('../../../openai.js'),
         import('../../../chats.js'), import('../../../user.js'), import('../../../utils.js'), import('../../../../lib.js'), import('../../../tokenizers.js'),
     ]);
+    const arc = installArcBridge({ host, ext, yaml: lib.yaml });
     const profile = users.getCurrentUserHandle();
     const namespace = `${NAME}:v1:${profile}`;
     const store = await openStore(namespace);
@@ -56,7 +59,7 @@ export async function boot() {
     };
 
     const panel = document.createElement('div'); panel.id = 'ava-journal-settings'; panel.className = 'extension_container';
-    panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>Journal · 0.3.0</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+    panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>Journal · 0.4.0 review</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
       <div class="inline-drawer-content"><div class="aj-body">
       <label><input type="checkbox" id="aj-chat-enabled"> Allow journal entries during chat</label>
       <small>The companion can save an entry naturally or when you ask. Requires a chat model with tool calling enabled. Each companion keeps a separate journal.</small>
@@ -78,6 +81,7 @@ export async function boot() {
       <small>Also listed in Data Bank → Character, disabled for retrieval. VPS files are not a backup; download a copy weekly.</small>
       <ol id="aj-entries"></ol></div></div></div>`;
     (document.getElementById('extensions_settings') || document.getElementById('extensions_settings2') || document.body).append(panel);
+    installCalendarControls({ host, ext, panel, saveSettings: () => saveSettingsVerified(host), loadTools: () => import('../../../tool-calling.js') });
     syncControls();
     panel.querySelector('#aj-path').textContent = `data/${profile}/user/files/`;
 
@@ -378,7 +382,7 @@ export async function boot() {
                         timer = setTimeout(() => { if (attempt) { attempt.discard = true; attempt.controller.abort(); } }, 150000);
                         status = `Writing ${jobSettings.name} · ${job.date}${job.type === 'backfill' ? ' from its saved conversation' : ''}…`; render();
                         const parsed = await generateEntry({
-                            generate: () => requestJournal({ c: ext.getContext(), api, yaml: lib.yaml, countMessageTokens: tokenizers.countTokensOpenAIAsync, snapshot: record.snapshot, date: job.date, previous, instruction: jobSettings.instruction, signal: attempt.controller.signal, guard }),
+                            generate: () => requestJournal({ c: ext.getContext(), api, yaml: lib.yaml, countMessageTokens: tokenizers.countTokensOpenAIAsync, snapshot: record.snapshot, date: job.date, previous, instruction: jobSettings.instruction, fetcher: arc.forTarget({ avatar: job.avatar, group: false, chatId: job.chatId }), signal: attempt.controller.signal, guard }),
                             guard,
                             onRetry: () => { status = 'Entry missed the word count. Trying once more…'; render(); },
                         });

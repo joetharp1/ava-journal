@@ -1,3 +1,5 @@
+> Review branch: Companion Calendar 0.4.0-review.1 is included and OFF. See [calendar setup and activation hold](arc/README.md) and [validation](arc/VALIDATION.md). The existing journal remains intact.
+
 # Character Journals 0.3.0
 
 Built for SillyTavern 1.19.0 Chat Completion mode. Separate client extension; no server plugin, dependencies or build step. Installable from GitHub. Automatic writing defaults off. The live storage check runs inside ST through its existing authenticated session before writing is allowed. Joe confirmed he has done `her_world`; no live card inspection or changes were performed.
