@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { createFileStore } from './server-store.mjs';
 import { ArcError, createRecord, dateInZone, derive, setOverride, BELLIES } from './core.mjs';
 import { advanceCalendar, beginEncounter, appendEncounter, encounterView, rollPercent } from './coordinator.mjs';
@@ -18,7 +19,8 @@ export function registerRoutes(router, { store = createFileStore(), now = Date.n
             if (!req.user?.profile?.handle || !root) throw new ArcError('Authenticated user required.', 'AUTH', 401);
             const b = req.body;
             if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.avatar !== 'string' || !b.avatar || b.avatar.length > 256) throw new ArcError('Character identity required.');
-            return res.json(action(store.forAvatar(b.avatar), root, b));
+            // ST permits a relative DATA_ROOT; resolve only its trusted middleware value.
+            return res.json(action(store.forAvatar(b.avatar), path.resolve(root), b));
         } catch (error) {
             return res.status(error.status || 500).json({ error: error instanceof ArcError ? error.message : 'Calendar storage failed.', code: error.code || 'STORAGE' });
         }

@@ -126,3 +126,15 @@ test('four saved browser bindings coexist; private journal targets its own owner
     assert.equal(calls[0].data.avatar, avatars[1]);
     assert.match(calls[1].data.messages[0].content, /Eve March/); assert.doesNotMatch(calls[1].data.messages[0].content, /Astra/);
 });
+
+test('native SillyTavern relative user roots resolve against the server working directory', t => {
+    const absolute = fs.mkdtempSync(path.join(os.tmpdir(), 'relative-calendar-'));
+    t.after(() => fs.rmSync(absolute, { recursive: true, force: true }));
+    const root = path.relative(process.cwd(), absolute), routes = new Map();
+    registerRoutes({ post: (p, f) => routes.set(p, f) }, { now: () => Date.parse('2026-11-29T12:00:00Z') });
+    let status = 200, result;
+    const request = { body: { avatar: 'Eve March.png', confirmCharacter: true, expectedRevision: 0, startDate: '2026-11-29' }, user: { profile: { handle: 'default-user' }, directories: { root } } };
+    routes.get('/configure')(request, { setHeader() {}, status(n) { status = n; return this; }, json(v) { result = v; } });
+    assert.equal(status, 200); assert.equal(result.enabled, false);
+    assert.equal(createFileStore().forAvatar('Eve March.png').read(absolute).record.avatar, 'Eve March.png');
+});
